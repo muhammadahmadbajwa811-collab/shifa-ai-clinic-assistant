@@ -39,13 +39,18 @@ export function getPool(): Pool {
       connStr.includes("127.0.0.1") ||
       connStr.includes("sslmode=disable");
 
-    globalThis.__shifaPgPool = new Pool({
+    const pool = new Pool({
       connectionString: connStr,
       ssl: isLocal ? false : { rejectUnauthorized: false },
       max: 10,
-      idleTimeoutMillis: 20000,
-      connectionTimeoutMillis: 10000,
+      idleTimeoutMillis: 25000,
+      connectionTimeoutMillis: 20000,
+      keepAlive: true,
     });
+    pool.on("error", (err) => {
+      console.warn("[DB Pool] Idle client error (will auto-reconnect):", err.message);
+    });
+    globalThis.__shifaPgPool = pool;
   }
 
   return globalThis.__shifaPgPool;

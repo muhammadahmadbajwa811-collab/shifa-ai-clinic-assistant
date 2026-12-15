@@ -9,7 +9,7 @@ export async function GET() {
   const clinicDate = getClinicDateInfo();
   const aiProviders = getConfiguredProviders().map((p) => ({
     provider: p.id,
-    model: p.model,
+    model: p.models[0],
   }));
 
   let dbOk = false;

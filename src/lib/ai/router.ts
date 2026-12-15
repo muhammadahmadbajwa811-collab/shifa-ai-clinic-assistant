@@ -4,6 +4,7 @@ export interface InternalToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
+  thoughtSignature?: string;
 }
 
 export type InternalMessage =
@@ -28,38 +29,55 @@ interface ProviderConfig {
   id: "gemini" | "groq" | "openrouter";
   label: string;
   apiKey: string;
-  model: string;
+  models: string[];
+}
+
+function dedupe(items: string[]): string[] {
+  return Array.from(new Set(items.map((s) => s.trim()).filter(Boolean)));
 }
 
 export function getConfiguredProviders(): ProviderConfig[] {
   const providers: ProviderConfig[] = [];
 
   if (process.env.GEMINI_API_KEY?.trim()) {
+    const envModel = (process.env.GEMINI_MODEL || "").trim();
     providers.push({
       id: "gemini",
       label: "Google Gemini",
       apiKey: process.env.GEMINI_API_KEY.trim(),
-      model: (process.env.GEMINI_MODEL || "gemini-2.5-flash").trim(),
+      models: dedupe([
+        envModel,
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-3.1-flash-lite",
+        "gemini-flash-latest",
+      ]),
     });
   }
 
   if (process.env.GROQ_API_KEY?.trim()) {
+    const envModel = (process.env.GROQ_MODEL || "").trim();
     providers.push({
       id: "groq",
       label: "Groq",
       apiKey: process.env.GROQ_API_KEY.trim(),
-      model: (process.env.GROQ_MODEL || "llama-3.3-70b-versatile").trim(),
+      models: dedupe([envModel, "llama-3.3-70b-versatile", "llama-3.1-8b-instant"]),
     });
   }
 
   if (process.env.OPENROUTER_API_KEY?.trim()) {
+    const envModel = (process.env.OPENROUTER_MODEL || "").trim();
     providers.push({
       id: "openrouter",
       label: "OpenRouter",
       apiKey: process.env.OPENROUTER_API_KEY.trim(),
-      model: (
-        process.env.OPENROUTER_MODEL || "meta-llama/llama-3.3-70b-instruct:free"
-      ).trim(),
+      models: dedupe([
+        envModel,
+        "google/gemma-4-31b-it:free",
+        "google/gemma-4-26b-a4b-it:free",
+        "z-ai/glm-5.3:free",
+        "nvidia/nemotron-3.5-super-vl:free",
+      ]),
     });
   }
 
@@ -81,10 +99,11 @@ async function fetchWithTimeout(
 }
 
 /**
- * Native Google Gemini REST API call with deterministic function calling.
+ * Native Google Gemini REST API call with full Gemini 3.x thoughtSignature preservation.
  */
-async function callGeminiProvider(
-  cfg: ProviderConfig,
+async function callGeminiModel(
+  apiKey: string,
+  model: string,
   systemPrompt: string,
   messages: InternalMessage[],
   tools: ToolDefinition[]
@@ -99,12 +118,16 @@ async function callGeminiProvider(
       if (msg.content) parts.push({ text: msg.content });
       if (msg.toolCalls && msg.toolCalls.length > 0) {
         for (const tc of msg.toolCalls) {
-          parts.push({
+          const fcPart: Record<string, unknown> = {
             functionCall: {
               name: tc.name,
               args: tc.arguments,
             },
-          });
+          };
+          if (tc.thoughtSignature) {
+            fcPart.thoughtSignature = tc.thoughtSignature;
+          }
+          parts.push(fcPart);
         }
       }
       if (parts.length > 0) {
@@ -129,7 +152,6 @@ async function callGeminiProvider(
         },
       };
 
-      // Gemini requires consecutive functionResponse parts to be grouped in one 'user' turn
       const prev = contents[contents.length - 1];
       if (prev && prev.role === "user" && prev.parts.some((p) => "functionResponse" in p)) {
         prev.parts.push(responsePart);
@@ -160,26 +182,20 @@ async function callGeminiProvider(
     },
   }));
 
-  const isGemini25Flash = cfg.model.includes("2.5-flash");
-  const generationConfig: Record<string, unknown> = {
-    temperature: 0.15,
-    maxOutputTokens: 1024,
-  };
-  if (isGemini25Flash) {
-    generationConfig.thinkingConfig = { thinkingBudget: 0 };
-  }
-
   const body = {
     system_instruction: { parts: [{ text: systemPrompt }] },
     contents,
     tools: [{ function_declarations: functionDeclarations }],
     tool_config: { function_calling_config: { mode: "AUTO" } },
-    generationConfig,
+    generationConfig: {
+      temperature: 0.15,
+      maxOutputTokens: 1024,
+    },
   };
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    cfg.model
-  )}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`;
+    model
+  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
   const res = await fetchWithTimeout(url, {
     method: "POST",
@@ -189,7 +205,7 @@ async function callGeminiProvider(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(`Gemini ${cfg.model} HTTP ${res.status}: ${errText.slice(0, 300)}`);
+    throw new Error(`Gemini ${model} HTTP ${res.status}: ${errText.slice(0, 260)}`);
   }
 
   const data = (await res.json()) as {
@@ -197,6 +213,8 @@ async function callGeminiProvider(
       content?: {
         parts?: Array<{
           text?: string;
+          thought?: boolean;
+          thoughtSignature?: string;
           functionCall?: { name: string; args?: Record<string, unknown> };
         }>;
       };
@@ -209,12 +227,13 @@ async function callGeminiProvider(
 
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i];
-    if (p.text) textChunks.push(p.text);
+    if (p.text && !p.thought) textChunks.push(p.text);
     if (p.functionCall) {
       toolCalls.push({
         id: `gemini_call_${Date.now()}_${i}`,
         name: p.functionCall.name,
         arguments: p.functionCall.args || {},
+        thoughtSignature: p.thoughtSignature,
       });
     }
   }
@@ -222,21 +241,24 @@ async function callGeminiProvider(
   return {
     text: textChunks.join("").trim(),
     toolCalls,
-    provider: `${cfg.label} (${cfg.model})`,
+    provider: `Google Gemini (${model})`,
   };
 }
 
 /**
  * Standard OpenAI-compatible Chat Completions call for Groq & OpenRouter.
  */
-async function callOpenAICompatibleProvider(
-  cfg: ProviderConfig,
+async function callOpenAICompatibleModel(
+  providerId: "groq" | "openrouter",
+  providerLabel: string,
+  apiKey: string,
+  model: string,
   systemPrompt: string,
   messages: InternalMessage[],
   tools: ToolDefinition[]
 ): Promise<ModelTurnResult> {
   const endpoint =
-    cfg.id === "groq"
+    providerId === "groq"
       ? "https://api.groq.com/openai/v1/chat/completions"
       : "https://openrouter.ai/api/v1/chat/completions";
 
@@ -284,22 +306,22 @@ async function callOpenAICompatibleProvider(
 
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${cfg.apiKey}`,
+    Authorization: `Bearer ${apiKey}`,
   };
-  if (cfg.id === "openrouter") {
+  if (providerId === "openrouter") {
     headers["HTTP-Referer"] = "https://shifacare-ai.vercel.app";
     headers["X-Title"] = "ShifaCare AI Clinic Assistant";
   }
 
   const requestPayload: Record<string, unknown> = {
-    model: cfg.model,
+    model,
     messages: openAiMessages,
     tools: openAiTools,
     tool_choice: "auto",
     temperature: 0.15,
     max_tokens: 1024,
   };
-  if (cfg.id === "groq") {
+  if (providerId === "groq") {
     requestPayload.parallel_tool_calls = false;
   }
 
@@ -311,7 +333,7 @@ async function callOpenAICompatibleProvider(
 
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(`${cfg.label} (${cfg.model}) HTTP ${res.status}: ${errText.slice(0, 300)}`);
+    throw new Error(`${providerLabel} (${model}) HTTP ${res.status}: ${errText.slice(0, 260)}`);
   }
 
   const data = (await res.json()) as {
@@ -344,12 +366,13 @@ async function callOpenAICompatibleProvider(
   return {
     text: (msg?.content || "").trim(),
     toolCalls,
-    provider: `${cfg.label} (${cfg.model})`,
+    provider: `${providerLabel} (${model})`,
   };
 }
 
 /**
- * Multi-provider AI call with automatic failover across Gemini -> Groq -> OpenRouter.
+ * Multi-provider AI call with automatic model & provider failover:
+ * Gemini (3.5-flash-lite -> 3.5-flash -> 3.1-flash-lite) -> Groq -> OpenRouter (:free tool models).
  */
 export async function callClinicModel(
   systemPrompt: string,
@@ -366,34 +389,36 @@ export async function callClinicModel(
   const errors: string[] = [];
 
   for (const provider of providers) {
-    try {
-      if (provider.id === "gemini") {
-        try {
-          return await callGeminiProvider(provider, systemPrompt, messages, tools);
-        } catch (primaryErr) {
-          // If gemini-2.5-flash fails, automatically try gemini-2.0-flash on the same key before failing over
-          if (provider.model !== "gemini-2.0-flash") {
-            console.warn("[AI Router] Primary Gemini model failed, trying gemini-2.0-flash:", primaryErr);
-            return await callGeminiProvider(
-              { ...provider, model: "gemini-2.0-flash" },
-              systemPrompt,
-              messages,
-              tools
-            );
-          }
-          throw primaryErr;
+    for (const model of provider.models) {
+      try {
+        if (provider.id === "gemini") {
+          return await callGeminiModel(
+            provider.apiKey,
+            model,
+            systemPrompt,
+            messages,
+            tools
+          );
+        } else {
+          return await callOpenAICompatibleModel(
+            provider.id,
+            provider.label,
+            provider.apiKey,
+            model,
+            systemPrompt,
+            messages,
+            tools
+          );
         }
-      } else {
-        return await callOpenAICompatibleProvider(provider, systemPrompt, messages, tools);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[AI Router] ${provider.label} (${model}) failed:`, msg);
+        errors.push(`${provider.label}/${model}`);
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error(`[AI Router] Provider ${provider.label} failed:`, msg);
-      errors.push(`${provider.label}: ${msg}`);
     }
   }
 
   throw new AIServiceUnavailableError(
-    `The AI assistant service is temporarily unavailable (${errors.length} provider(s) failed). Please wait a moment and try again, or contact reception.`
+    `The AI assistant service is temporarily unavailable after trying ${errors.length} model(s). Please wait a moment and try again, or contact reception.`
   );
 }

@@ -55,7 +55,7 @@ Built for **The Infinity Hack '26** (15 December 2026).
 - **Frontend & Backend**: Next.js 15 (App Router, React 19, TypeScript, Tailwind CSS)
 - **Database**: PostgreSQL (`pg` / `node-postgres`, hosted on Neon / Supabase)
 - **Authentication**: HMAC-SHA256 signed HTTP-only cookies + Node `crypto.scryptSync` password hashing
-- **AI Layer**: Native multi-provider tool-calling router (Google Gemini `gemini-2.5-flash` / Groq `llama-3.3-70b-versatile` / OpenRouter `:free`) with SSE streaming
+- **AI Layer**: Native multi-provider tool-calling router (Google Gemini `gemini-3.5-flash-lite` / Groq `llama-3.3-70b-versatile` / OpenRouter `:free`) with SSE streaming
 - **Deployment**: Vercel (Production, Deployment Protection disabled)
 
 ---
@@ -87,11 +87,11 @@ Never commit `.env` or `.env.local`. Configure these variables locally and in Ve
 - `AUTH_SECRET` — Random 32+ character string for HMAC session signing
 - `DATABASE_URL` — PostgreSQL connection string (Neon / Supabase / Aiven)
 - `GEMINI_API_KEY` — Google AI Studio API key (Primary AI)
-- `GEMINI_MODEL` — Optional override (default `gemini-2.5-flash`)
+- `GEMINI_MODEL` — Optional override (default `gemini-3.5-flash-lite`)
 - `GROQ_API_KEY` — Groq API key (Backup #1 AI)
 - `GROQ_MODEL` — Optional override (default `llama-3.3-70b-versatile`)
 - `OPENROUTER_API_KEY` — OpenRouter API key (Backup #2 AI)
-- `OPENROUTER_MODEL` — Optional override (default `meta-llama/llama-3.3-70b-instruct:free`)
+- `OPENROUTER_MODEL` — Optional override (default `google/gemma-4-31b-it:free`)
 
 ---
 
