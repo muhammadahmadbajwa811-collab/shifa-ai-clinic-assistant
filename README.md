@@ -10,8 +10,7 @@ Built for **The Infinity Hack '26** (15 December 2026).
   - Muhammad Ahmad Bajwa
   - Ilsa Javaid
   - Noor Fatima
-- **Live Demo Link**: `[PASTE_YOUR_VERCEL_PRODUCTION_URL_HERE]`
-- **Demo Video Link**: `[PASTE_YOUR_GOOGLE_DRIVE_PUBLIC_VIDEO_URL_HERE]`
+- **Live Demo Link**: `https://shifa-ai-clinic-assistant.vercel.app/`
 
 ---
 
